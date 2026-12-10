@@ -129,7 +129,7 @@ func (s *Session) recoverOnVersionRejection(ctx context.Context, client *whatsme
 			return
 		case failedVersion := <-rejected:
 			s.mu.Lock()
-			if ctx.Err() != nil || s.auth.State == "logged_out" || client.IsLoggedIn() && client.IsConnected() {
+			if ctx.Err() != nil || s.auth.State == "logged_out" {
 				s.mu.Unlock()
 				continue
 			}
@@ -141,6 +141,12 @@ func (s *Session) recoverOnVersionRejection(ctx context.Context, client *whatsme
 			ticker := time.NewTicker(waVersionRetryInterval)
 		retry:
 			for ctx.Err() == nil && !client.Store.GetJID().IsEmpty() {
+				s.mu.Lock()
+				updating := s.auth.State == "updating"
+				s.mu.Unlock()
+				if !updating {
+					break
+				}
 				versions.refresh(ctx)
 				// The provider closes a rejected socket. Do not reset a functioning
 				// connection or interrupt a call to apply a new revision.
