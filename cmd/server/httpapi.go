@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"wacalls/internal/voip/media"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/types"
 	meowcaller "github.com/purpshell/meowcaller"
 )
@@ -294,6 +296,10 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "not paired"})
 		return
 	}
+	if !sess.client.IsConnected() || !sess.client.IsLoggedIn() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session not connected"})
+		return
+	}
 	var body struct {
 		Phone      string `json:"phone"`
 		Group      string `json:"group"`
@@ -334,6 +340,10 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		peerPhone = normalizePhone(peer.User)
 	}
 	if err != nil {
+		if errors.Is(err, whatsmeow.ErrNotConnected) || errors.Is(err, whatsmeow.ErrNotLoggedIn) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session not connected"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

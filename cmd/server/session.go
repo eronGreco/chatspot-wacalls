@@ -260,6 +260,10 @@ func (s *Session) handleEvent(rawEvt any) {
 			_ = s.mgr.store.setJID(s.mgr.appCtx, s.id, id.String())
 		}
 		s.setAuth(AuthSnapshot{State: "open", Paired: true})
+	case *events.Disconnected:
+		if s.client.Store.ID != nil && !s.client.IsConnected() {
+			s.setAuth(AuthSnapshot{State: "connecting", Paired: true})
+		}
 	case *events.LoggedOut:
 		s.setAuth(AuthSnapshot{State: "logged_out", Paired: false})
 	}
@@ -316,6 +320,9 @@ func (s *Session) info() SessionInfo {
 	jid := ""
 	if id := s.client.Store.ID; id != nil {
 		jid = id.String()
+	}
+	if a.State == "open" && (!s.client.IsConnected() || !s.client.IsLoggedIn()) {
+		a.State = "connecting"
 	}
 	return SessionInfo{ID: s.id, Name: s.name, JID: jid, State: a.State, Paired: a.Paired || jid != ""}
 }
