@@ -297,6 +297,12 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !sess.client.IsConnected() || !sess.client.IsLoggedIn() {
+		if sess.info().State == "updating" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "whatsapp version updating", "code": "wa_version_updating",
+			})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session not connected"})
 		return
 	}

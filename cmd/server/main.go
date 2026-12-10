@@ -10,9 +10,6 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-
-	"github.com/polymorfa/hypermeow"
-	waStore "github.com/polymorfa/hypermeow/store"
 )
 
 func main() {
@@ -33,14 +30,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	configureWhatsAppVersion(ctx, log)
-
 	srv, err := newServer(ctx, *dbPath, *staticDir, *maxCalls, log)
 	if err != nil {
 		log.Error("startup failed", "err", err)
 		os.Exit(1)
 	}
 	defer srv.sessions.disconnectAll()
+	srv.sessions.versions.refresh(ctx)
+	log.Info("automatic WhatsApp Web version checks enabled", "version", srv.sessions.versions.current().String(), "interval", waVersionCheckInterval)
+	go srv.sessions.versions.watch(ctx)
 
 	if err := srv.sessions.Restore(ctx); err != nil {
 		log.Error("session restore failed", "err", err)
@@ -60,25 +58,4 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
-}
-
-func configureWhatsAppVersion(ctx context.Context, log *slog.Logger) {
-	version := waStore.GetWAVersion()
-	// Public WhatsApp Web revision confirmed on 2026-12-10. Keep it available
-	// when the provider's public version page cannot be reached at startup.
-	bundled := waStore.WAVersionContainer{2, 3000, 1058320968}
-	if version.LessThan(bundled) {
-		version = bundled
-	}
-
-	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	latest, err := whatsmeow.GetLatestVersion(lookupCtx, nil)
-	if err != nil {
-		log.Warn("could not refresh WhatsApp Web version; using bundled version")
-	} else if version.LessThan(*latest) {
-		version = *latest
-	}
-	waStore.SetWAVersion(version)
-	log.Info("WhatsApp Web client version configured", "version", version.String())
 }

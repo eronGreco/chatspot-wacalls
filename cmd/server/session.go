@@ -34,8 +34,9 @@ type Session struct {
 	meow   *meowcaller.Client
 	reg    *callRegistry
 
-	mu   sync.Mutex
-	auth AuthSnapshot
+	mu                  sync.Mutex
+	auth                AuthSnapshot
+	cancelVersionWorker context.CancelFunc
 }
 
 func newSession(mgr *SessionManager, id, name string, client *whatsmeow.Client) *Session {
@@ -50,6 +51,7 @@ func newSession(mgr *SessionManager, id, name string, client *whatsmeow.Client) 
 		reg:    newCallRegistry(),
 	}
 	client.AddEventHandler(s.handleEvent)
+	s.watchClientVersion(client)
 	s.meow.OnIncomingCall(s.handleIncomingCall)
 	return s
 }
@@ -307,8 +309,16 @@ func (s *Session) startPairing(ctx context.Context) error {
 
 func (s *Session) setAuth(a AuthSnapshot) {
 	s.mu.Lock()
+	if a.State == "connecting" && s.auth.State == "updating" {
+		s.mu.Unlock()
+		return
+	}
 	s.auth = a
 	s.mu.Unlock()
+	s.publishAuth(a)
+}
+
+func (s *Session) publishAuth(a AuthSnapshot) {
 	s.mgr.broker.emitAuthState(s.id, a)
 	s.mgr.broker.emitSessionList(s.mgr.infos())
 }
@@ -391,15 +401,18 @@ func (s *Session) teardownAllCalls() {
 }
 
 func (s *Session) replaceClient(client *whatsmeow.Client) {
+	s.stopVersionRecovery()
 	s.teardownAllCalls()
 	s.client.Disconnect()
 	s.client = client
 	s.meow = meowcaller.NewClient(client, meowcaller.WithLogger(meowLogger()))
 	client.AddEventHandler(s.handleEvent)
+	s.watchClientVersion(client)
 	s.meow.OnIncomingCall(s.handleIncomingCall)
 }
 
 func (s *Session) shutdown() {
+	s.stopVersionRecovery()
 	s.teardownAllCalls()
 	s.client.Disconnect()
 }

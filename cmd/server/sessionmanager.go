@@ -21,6 +21,7 @@ type SessionManager struct {
 	log        *slog.Logger
 	maxCalls   int
 	recordings *recordingService
+	versions   *whatsappVersions
 
 	mu       sync.RWMutex
 	sessions map[string]*Session
@@ -37,6 +38,7 @@ func newSessionManager(ctx context.Context, container *sqlstore.Container, broke
 		log:        log,
 		maxCalls:   maxCalls,
 		recordings: recordings,
+		versions:   newWhatsAppVersions(log),
 		sessions:   map[string]*Session{},
 	}
 }
@@ -144,6 +146,7 @@ func (m *SessionManager) Delete(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("no session %s", id)
 	}
+	s.stopVersionRecovery()
 	if s.client.Store.ID != nil {
 		if err := s.client.Logout(ctx); err != nil {
 			m.log.Warn("logout failed; deleting locally", "session", id, "err", err)
@@ -166,6 +169,7 @@ func (m *SessionManager) Logout(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("no session %s", id)
 	}
+	s.stopVersionRecovery()
 	if s.client.Store.ID != nil {
 		if err := s.client.Logout(ctx); err != nil {
 			m.log.Warn("logout failed", "session", id, "err", err)
