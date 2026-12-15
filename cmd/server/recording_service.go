@@ -517,11 +517,10 @@ func classifyHTTPError(stage string, status int) error {
 	err := fmt.Errorf("%s returned HTTP %d", stage, status)
 	// The call row is populated asynchronously from WaCalls events. A recording
 	// can therefore reach Chatspot Calls a little before the corresponding row
-	// is visible. Treat dependency/configuration races as retryable instead of
-	// deleting the only copy of the recording. Authentication/validation errors
-	// remain permanent.
+	// is visible. Keep retrying dependency races and authentication failures
+	// so delivery can resume after the signing credential is restored.
 	switch status {
-	case http.StatusNotFound, http.StatusRequestTimeout, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
+	case http.StatusUnauthorized, http.StatusNotFound, http.StatusRequestTimeout, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
 		return retryableError{err}
 	}
 	if status >= 500 {
