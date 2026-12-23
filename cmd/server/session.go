@@ -127,6 +127,9 @@ func (s *Session) wireCall(c *meowcaller.Call, direction, peerPhone string, extr
 	}
 	s.reg.add(callID, &activeCall{call: c, src: src, videoSink: videoSink})
 	c.ReceiveVideo(videoSink)
+	// Recording belongs to the server call, even before browser negotiation.
+	// Keep one sink through bridge replacements so samples cannot be duplicated.
+	c.Receive(meowcaller.SinkFunc(func(pcm []float32) { s.receiveCustomerPCM(callID, pcm) }))
 
 	rec := func(status CallStatus) CallRecord {
 		existing, _ := s.mgr.broker.getCall(callID)
@@ -340,12 +343,14 @@ func (s *Session) info() SessionInfo {
 	return SessionInfo{ID: s.id, Name: s.name, JID: jid, State: a.State, Paired: a.Paired || jid != ""}
 }
 
-func (s *Session) setBridge(callID string, b *Bridge) {
-	if b != nil && s.mgr.recordings != nil {
-		b.OnServerPCM = func(pcm []float32) {
-			s.mgr.recordings.writeCustomer(callID, pcm)
-		}
+func (s *Session) receiveCustomerPCM(callID string, pcm []float32) {
+	s.mgr.recordings.writeCustomer(callID, pcm)
+	if b, ok := s.reg.bridge(callID); ok {
+		_ = b.WritePCM(pcm)
 	}
+}
+
+func (s *Session) setBridge(callID string, b *Bridge) {
 	oldB, found := s.reg.setBridge(callID, b)
 	if !found {
 		b.Close()

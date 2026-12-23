@@ -319,12 +319,29 @@ func (s *recordingService) assembleVideo(dir string, j *videoJob, output string)
 	// Raw PCM remains authoritative even when video preparation wins the race
 	// against WAV uploading/transcription. Build a separate temporary WAV so the
 	// two workers never overwrite the same file.
-	_, _, err := buildStereoWAV(filepath.Join(dir, "agent.pcm"), filepath.Join(dir, "customer.pcm"), filepath.Join(work, "mix.wav"))
+	agentSamples, err := pcmSampleCount(filepath.Join(dir, "agent.pcm"))
+	if err != nil {
+		return err
+	}
+	customerSamples, err := pcmSampleCount(filepath.Join(dir, "customer.pcm"))
 	if err != nil {
 		return err
 	}
 	args := ffVideoArgs()
-	args = append(args, "-f", "concat", "-safe", "1", "-i", agent, "-f", "concat", "-safe", "1", "-threads", "1", "-i", customer, "-threads", "1", "-i", filepath.Join(work, "mix.wav"), "-filter_complex", "[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS[b];[a][b]hstack=inputs=2[v];[2:a]pan=mono|c0=0.5*c0+0.5*c1,apad[audio]", "-map", "[v]", "-map", "[audio]", "-t", videoSeconds(duration), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-maxrate", "192k", "-bufsize", "384k", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-g", "20", "-threads", "1", "-r", "10", "-c:a", "aac", "-b:a", "48k", "-ar", "16000", "-ac", "1", "-movflags", "+faststart", "-f", "mp4", output+".tmp")
+	args = append(args, "-f", "concat", "-safe", "1", "-i", agent, "-f", "concat", "-safe", "1", "-threads", "1", "-i", customer)
+	if max(agentSamples, customerSamples) == 0 {
+		// Preserve real video from a failed browser handshake. Silence only fills
+		// the MP4 container; it is never sent for speech analysis as real audio.
+		j.Partial = true
+		j.CaptureError = "Video preserved; no audio samples were received"
+		args = append(args, "-f", "lavfi", "-i", "anullsrc=r=16000:cl=stereo")
+	} else {
+		if _, _, err = buildStereoWAV(filepath.Join(dir, "agent.pcm"), filepath.Join(dir, "customer.pcm"), filepath.Join(work, "mix.wav")); err != nil {
+			return err
+		}
+		args = append(args, "-threads", "1", "-i", filepath.Join(work, "mix.wav"))
+	}
+	args = append(args, "-filter_complex", "[0:v]setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS[b];[a][b]hstack=inputs=2[v];[2:a]pan=mono|c0=0.5*c0+0.5*c1,apad[audio]", "-map", "[v]", "-map", "[audio]", "-t", videoSeconds(duration), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-maxrate", "192k", "-bufsize", "384k", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-g", "20", "-threads", "1", "-r", "10", "-c:a", "aac", "-b:a", "48k", "-ar", "16000", "-ac", "1", "-movflags", "+faststart", "-f", "mp4", output+".tmp")
 	if err := runVideoCommand(ctx, s.cfg.Video.FFmpeg, args...); err != nil {
 		return err
 	}

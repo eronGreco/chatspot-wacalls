@@ -14,7 +14,6 @@ import (
 
 	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/types"
-	meowcaller "github.com/purpshell/meowcaller"
 )
 
 func (s *server) routes() http.Handler {
@@ -581,7 +580,7 @@ func (s *server) doWebRTC(sess *Session, w http.ResponseWriter, r *http.Request)
 	sess.setBridge(callID, bridge)
 
 	ac.call.Play(ac.src)
-	ac.call.Receive(meowcaller.SinkFunc(func(pcm []float32) { _ = bridge.WritePCM(pcm) }))
+	// The permanent receive sink was installed by wireCall, before WebRTC.
 	// ac.videoSink já está plugado em Call.ReceiveVideo desde wireCall — só
 	// falta dar o bridge do browser a ele agora que existe (ver
 	// orientedVideoSink em bridge.go pra saber por quê não recriar o sink
