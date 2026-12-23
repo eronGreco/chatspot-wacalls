@@ -158,7 +158,7 @@ func (s *Session) wireCall(c *meowcaller.Call, direction, peerPhone string, extr
 				if snapshot.MediaHistory.ConnectedAt != now {
 					connectedAt = time.UnixMilli(snapshot.MediaHistory.ConnectedAt)
 				}
-				s.mgr.recordings.start(callID, connectedAt)
+				s.mgr.recordings.start(callID, connectedAt, s.id)
 				s.mgr.recordings.observeMedia(callID, snapshot.MediaHistory)
 				if s.mgr.recordings.videoSupported() {
 					go func() {
@@ -291,8 +291,11 @@ func (s *Session) startPairing(ctx context.Context) error {
 			switch evt.Event {
 			case "code":
 				s.log.Info("scan the QR code to pair this session")
-				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-				s.setAuth(AuthSnapshot{State: "qr", QR: evt.Code})
+				clinic := s.mgr.recordings != nil && s.mgr.recordings.cfg.Clinic != nil && s.mgr.recordings.cfg.Clinic.SessionID == s.id
+				if !clinic {
+					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+				}
+				s.setAuth(AuthSnapshot{State: "qr", QR: evt.Code, QRExpiresAt: time.Now().Add(evt.Timeout).UnixMilli()})
 				s.mgr.broker.emitSessionQR(s.id, evt.Code)
 			case "success":
 				if id := s.client.Store.ID; id != nil {

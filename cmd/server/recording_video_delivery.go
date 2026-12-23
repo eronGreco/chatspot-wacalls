@@ -176,7 +176,7 @@ func (s *recordingService) uploadVideoAndConfirm(j *videoJob, path string) (stri
 			AlreadyUploaded bool   `json:"alreadyUploaded"`
 			FileID          string `json:"fileId"`
 		}
-		if err := s.postJSON("upload-url", map[string]any{"callId": j.CallID, "artifact": "video", "mimeType": "video/mp4", "name": j.Name}, &up); err != nil {
+		if err := s.postJSON("upload-url", map[string]any{"callId": j.CallID, "artifact": "video", "mimeType": "video/mp4", "name": j.Name, "size": j.Size}, &up); err != nil {
 			return "", err
 		}
 		if !up.OK {

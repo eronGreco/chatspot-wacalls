@@ -142,6 +142,7 @@ func (s *recordingService) uploadAndConfirm(job *recordingJob, finalPath string)
 			"artifact": "audio",
 			"mimeType": job.MimeType,
 			"name":     job.Name,
+			"size":     job.Size,
 		}, &uploadResp); err != nil {
 			return "", err
 		}
@@ -263,7 +264,10 @@ func (s *recordingService) transcribeJob(dir string, job *recordingJob, agentPat
 }
 
 func (s *recordingService) transcribeChunk(callID, speaker string, offsetSecs int64, body []byte) ([]transcriptLine, error) {
-	u := s.endpoint("transcribe")
+	u, secret, err := s.jobEndpoint("transcribe", callID)
+	if err != nil {
+		return nil, retryableError{err}
+	}
 	q := u.Query()
 	q.Set("callId", callID)
 	q.Set("speaker", speaker)
@@ -275,7 +279,7 @@ func (s *recordingService) transcribeChunk(callID, speaker string, offsetSecs in
 		return nil, permanentError{err}
 	}
 	req.Header.Set("Content-Type", "audio/wav")
-	req.Header.Set("X-Signature", s.signature(body))
+	req.Header.Set("X-Signature", recordingSignature(body, secret))
 	req.ContentLength = int64(len(body))
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -311,13 +315,20 @@ func (s *recordingService) postJSON(action string, payload any, out any) error {
 	if err != nil {
 		return permanentError{err}
 	}
-	u := s.endpoint(action)
+	var identity struct {
+		CallID string `json:"callId"`
+	}
+	_ = json.Unmarshal(body, &identity)
+	u, secret, err := s.jobEndpoint(action, identity.CallID)
+	if err != nil {
+		return retryableError{err}
+	}
 	req, err := http.NewRequestWithContext(s.ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return permanentError{err}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Signature", s.signature(body))
+	req.Header.Set("X-Signature", recordingSignature(body, secret))
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return retryableError{err}
@@ -347,7 +358,33 @@ func (s *recordingService) endpoint(action string) *url.URL {
 }
 
 func (s *recordingService) signature(body []byte) string {
-	mac := hmac.New(sha256.New, []byte(s.cfg.Secret))
+	return recordingSignature(body, s.cfg.Secret)
+}
+
+func recordingSignature(body []byte, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *recordingService) jobEndpoint(action, callID string) (*url.URL, string, error) {
+	u := s.endpoint(action)
+	if s.cfg.Clinic == nil {
+		return u, s.cfg.Secret, nil
+	}
+	if callID == "" {
+		return nil, "", errors.New("recording call identity is missing")
+	}
+	job, err := s.loadJob(filepath.Join(s.cfg.RootDir, safeRecordingName(callID)))
+	if err != nil || job.CallID != callID {
+		return nil, "", errors.New("recording route could not be verified")
+	}
+	if job.SessionID == s.cfg.Clinic.SessionID {
+		u, _ = url.Parse(s.cfg.Clinic.BaseURL + "/api/public/wacalls/recording")
+		q := u.Query()
+		q.Set("action", action)
+		u.RawQuery = q.Encode()
+		return u, s.cfg.Clinic.Secret, nil
+	}
+	return u, s.cfg.Secret, nil
 }

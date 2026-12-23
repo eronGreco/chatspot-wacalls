@@ -14,6 +14,7 @@ type server struct {
 	broker     *Broker
 	sessions   *SessionManager
 	recordings *recordingService
+	clinic     *clinicConfig
 	log        *slog.Logger
 	staticDir  string
 }
@@ -29,6 +30,10 @@ func openDB(dbPath string) (*sql.DB, error) {
 }
 
 func newServer(ctx context.Context, dbPath, staticDir string, maxCalls int, log *slog.Logger) (*server, error) {
+	clinic, err := loadClinicConfig()
+	if err != nil {
+		return nil, err
+	}
 	db, err := openDB(dbPath)
 	if err != nil {
 		return nil, err
@@ -47,7 +52,9 @@ func newServer(ctx context.Context, dbPath, staticDir string, maxCalls int, log 
 		waLogger = waLog.Stdout("WA", "INFO", true)
 	}
 
-	recordings, err := newRecordingService(ctx, recordingConfigFromEnv(dbPath), log)
+	recordingConfig := recordingConfigFromEnv(dbPath)
+	recordingConfig.Clinic = clinic
+	recordings, err := newRecordingService(ctx, recordingConfig, log)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +67,7 @@ func newServer(ctx context.Context, dbPath, staticDir string, maxCalls int, log 
 		broker:     broker,
 		sessions:   mgr,
 		recordings: recordings,
+		clinic:     clinic,
 		log:        log,
 		staticDir:  staticDir,
 	}, nil
