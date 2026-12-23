@@ -34,8 +34,9 @@ type Session struct {
 	meow   *meowcaller.Client
 	reg    *callRegistry
 
-	mu   sync.Mutex
-	auth AuthSnapshot
+	mu                  sync.Mutex
+	auth                AuthSnapshot
+	cancelVersionWorker context.CancelFunc
 }
 
 func newSession(mgr *SessionManager, id, name string, client *whatsmeow.Client) *Session {
@@ -50,6 +51,7 @@ func newSession(mgr *SessionManager, id, name string, client *whatsmeow.Client) 
 		reg:    newCallRegistry(),
 	}
 	client.AddEventHandler(s.handleEvent)
+	s.watchClientVersion(client)
 	s.meow.OnIncomingCall(s.handleIncomingCall)
 	return s
 }
@@ -125,6 +127,9 @@ func (s *Session) wireCall(c *meowcaller.Call, direction, peerPhone string, extr
 	}
 	s.reg.add(callID, &activeCall{call: c, src: src, videoSink: videoSink})
 	c.ReceiveVideo(videoSink)
+	// Recording belongs to the server call, even before browser negotiation.
+	// Keep one sink through bridge replacements so samples cannot be duplicated.
+	c.Receive(meowcaller.SinkFunc(func(pcm []float32) { s.receiveCustomerPCM(callID, pcm) }))
 
 	rec := func(status CallStatus) CallRecord {
 		existing, _ := s.mgr.broker.getCall(callID)
@@ -156,7 +161,7 @@ func (s *Session) wireCall(c *meowcaller.Call, direction, peerPhone string, extr
 				if snapshot.MediaHistory.ConnectedAt != now {
 					connectedAt = time.UnixMilli(snapshot.MediaHistory.ConnectedAt)
 				}
-				s.mgr.recordings.start(callID, connectedAt)
+				s.mgr.recordings.start(callID, connectedAt, s.id)
 				s.mgr.recordings.observeMedia(callID, snapshot.MediaHistory)
 				if s.mgr.recordings.videoSupported() {
 					go func() {
@@ -260,6 +265,10 @@ func (s *Session) handleEvent(rawEvt any) {
 			_ = s.mgr.store.setJID(s.mgr.appCtx, s.id, id.String())
 		}
 		s.setAuth(AuthSnapshot{State: "open", Paired: true})
+	case *events.Disconnected:
+		if s.client.Store.ID != nil && !s.client.IsConnected() {
+			s.setAuth(AuthSnapshot{State: "connecting", Paired: true})
+		}
 	case *events.LoggedOut:
 		s.setAuth(AuthSnapshot{State: "logged_out", Paired: false})
 	}
@@ -285,8 +294,11 @@ func (s *Session) startPairing(ctx context.Context) error {
 			switch evt.Event {
 			case "code":
 				s.log.Info("scan the QR code to pair this session")
-				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-				s.setAuth(AuthSnapshot{State: "qr", QR: evt.Code})
+				clinic := s.mgr.clinic != nil && s.mgr.clinic.SessionID == s.id
+				if !clinic {
+					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+				}
+				s.setAuth(AuthSnapshot{State: "qr", QR: evt.Code, QRExpiresAt: time.Now().Add(evt.Timeout).UnixMilli()})
 				s.mgr.broker.emitSessionQR(s.id, evt.Code)
 			case "success":
 				if id := s.client.Store.ID; id != nil {
@@ -303,8 +315,16 @@ func (s *Session) startPairing(ctx context.Context) error {
 
 func (s *Session) setAuth(a AuthSnapshot) {
 	s.mu.Lock()
+	if a.State == "connecting" && s.auth.State == "updating" {
+		s.mu.Unlock()
+		return
+	}
 	s.auth = a
 	s.mu.Unlock()
+	s.publishAuth(a)
+}
+
+func (s *Session) publishAuth(a AuthSnapshot) {
 	s.mgr.broker.emitAuthState(s.id, a)
 	s.mgr.broker.emitSessionList(s.mgr.infos())
 }
@@ -317,15 +337,20 @@ func (s *Session) info() SessionInfo {
 	if id := s.client.Store.ID; id != nil {
 		jid = id.String()
 	}
+	if a.State == "open" && (!s.client.IsConnected() || !s.client.IsLoggedIn()) {
+		a.State = "connecting"
+	}
 	return SessionInfo{ID: s.id, Name: s.name, JID: jid, State: a.State, Paired: a.Paired || jid != ""}
 }
 
-func (s *Session) setBridge(callID string, b *Bridge) {
-	if b != nil && s.mgr.recordings != nil {
-		b.OnServerPCM = func(pcm []float32) {
-			s.mgr.recordings.writeCustomer(callID, pcm)
-		}
+func (s *Session) receiveCustomerPCM(callID string, pcm []float32) {
+	s.mgr.recordings.writeCustomer(callID, pcm)
+	if b, ok := s.reg.bridge(callID); ok {
+		_ = b.WritePCM(pcm)
 	}
+}
+
+func (s *Session) setBridge(callID string, b *Bridge) {
 	oldB, found := s.reg.setBridge(callID, b)
 	if !found {
 		b.Close()
@@ -384,15 +409,18 @@ func (s *Session) teardownAllCalls() {
 }
 
 func (s *Session) replaceClient(client *whatsmeow.Client) {
+	s.stopVersionRecovery()
 	s.teardownAllCalls()
 	s.client.Disconnect()
 	s.client = client
 	s.meow = meowcaller.NewClient(client, meowcaller.WithLogger(meowLogger()))
 	client.AddEventHandler(s.handleEvent)
+	s.watchClientVersion(client)
 	s.meow.OnIncomingCall(s.handleIncomingCall)
 }
 
 func (s *Session) shutdown() {
+	s.stopVersionRecovery()
 	s.teardownAllCalls()
 	s.client.Disconnect()
 }

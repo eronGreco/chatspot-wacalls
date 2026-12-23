@@ -14,7 +14,8 @@ import (
 
 func newTestManager(t *testing.T) *SessionManager {
 	t.Helper()
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	dbPath := filepath.Join(t.TempDir(), "mgr_test.db")
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	if err != nil {

@@ -36,9 +36,10 @@ type CallRecord struct {
 }
 
 type AuthSnapshot struct {
-	State  string `json:"state"`
-	Paired bool   `json:"paired"`
-	QR     string `json:"qr,omitempty"`
+	State       string `json:"state"`
+	Paired      bool   `json:"paired"`
+	QR          string `json:"qr,omitempty"`
+	QRExpiresAt int64  `json:"qrExpiresAt,omitempty"`
 }
 
 type SessionInfo struct {
@@ -50,8 +51,9 @@ type SessionInfo struct {
 }
 
 type subscriber struct {
-	clientID string
-	ch       chan []byte
+	clientID       string
+	ch             chan []byte
+	excludeSession string
 }
 
 type Broker struct {
@@ -72,8 +74,11 @@ func NewBroker() *Broker {
 	}
 }
 
-func (b *Broker) subscribe(clientID string) *subscriber {
+func (b *Broker) subscribe(clientID string, excludeSession ...string) *subscriber {
 	s := &subscriber{clientID: clientID, ch: make(chan []byte, 32)}
+	if len(excludeSession) > 0 {
+		s.excludeSession = excludeSession[0]
+	}
 	b.mu.Lock()
 	b.subs[s] = struct{}{}
 	b.mu.Unlock()
@@ -94,9 +99,22 @@ func (b *Broker) broadcast(ev any) {
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	filtered := map[string][]byte{}
 	for s := range b.subs {
+		visible := data
+		if s.excludeSession != "" {
+			var ok bool
+			visible, ok = filtered[s.excludeSession]
+			if !ok {
+				visible = withoutSession(data, s.excludeSession)
+				filtered[s.excludeSession] = visible
+			}
+			if len(visible) == 0 {
+				continue
+			}
+		}
 		select {
-		case s.ch <- data:
+		case s.ch <- visible:
 		default:
 		}
 	}
@@ -106,6 +124,7 @@ func (b *Broker) emitAuthState(sessionID string, a AuthSnapshot) {
 	b.broadcast(map[string]any{
 		"type": "auth-state", "sessionId": sessionID,
 		"paired": a.Paired, "state": a.State, "qr": a.QR,
+		"qrExpiresAt": a.QRExpiresAt,
 	})
 }
 
@@ -377,7 +396,7 @@ func (b *Broker) historyRows(sessionID string, limit int) []CallRecord {
 	return rows
 }
 
-func (b *Broker) serveSSE(w http.ResponseWriter, r *http.Request, clientID string) {
+func (b *Broker) serveSSE(w http.ResponseWriter, r *http.Request, clientID string, excludeSession ...string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -388,12 +407,23 @@ func (b *Broker) serveSSE(w http.ResponseWriter, r *http.Request, clientID strin
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	sub := b.subscribe(clientID)
+	sub := b.subscribe(clientID, excludeSession...)
 	defer b.unsubscribe(sub)
 
 	if b.SnapshotFn != nil {
 		for _, ev := range b.SnapshotFn() {
-			writeSSE(w, flusher, ev)
+			if sub.excludeSession == "" {
+				writeSSE(w, flusher, ev)
+				continue
+			}
+			encoded, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if visible := withoutSession(encoded, sub.excludeSession); len(visible) > 0 {
+				w.Write(append(append([]byte("data: "), visible...), '\n', '\n'))
+				flusher.Flush()
+			}
 		}
 	}
 	b.broadcastCallList()

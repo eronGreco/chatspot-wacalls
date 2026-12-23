@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -11,8 +12,8 @@ import (
 
 	"wacalls/internal/voip/media"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/types"
-	meowcaller "github.com/purpshell/meowcaller"
 )
 
 func (s *server) routes() http.Handler {
@@ -20,11 +21,13 @@ func (s *server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/sessions", s.handleSessionList)
+	mux.HandleFunc("GET /api/sessions/{sid}/auth", s.handleSessionAuth)
 	mux.HandleFunc("POST /api/sessions", s.handleSessionCreate)
 	mux.HandleFunc("DELETE /api/sessions/{sid}", s.handleSessionDelete)
 	mux.HandleFunc("POST /api/sessions/{sid}/logout", s.handleSessionLogout)
 	mux.HandleFunc("POST /api/sessions/{sid}/pair", s.handleSessionPair)
 	mux.HandleFunc("GET /api/sessions/{sid}/calls", s.handleCallsCount)
+	mux.HandleFunc("GET /api/sessions/{sid}/calls/snapshot", s.handleCallsSnapshot)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls", s.handleStartCall)
 	mux.HandleFunc("GET /api/sessions/{sid}/calls/{id}", s.handleCallGet)
 	mux.HandleFunc("POST /api/sessions/{sid}/calls/{id}/webrtc", s.handleWebRTC)
@@ -52,7 +55,7 @@ func (s *server) routes() http.Handler {
 			mux.Handle("/", http.FileServer(http.Dir(s.staticDir)))
 		}
 	}
-	return withCORS(withAPIKey(mux))
+	return withCORS(withAPIKey(s.protectClinic(mux)))
 }
 
 // withAPIKey trava toda requisição atrás de X-API-Key quando WACALLS_API_KEY
@@ -115,7 +118,11 @@ func (s *server) sessionByID(w http.ResponseWriter, sid string) *Session {
 }
 
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	s.broker.serveSSE(w, r, clientID(r))
+	excluded := ""
+	if s.clinic != nil && !s.clinicAuthorized(r) {
+		excluded = s.clinic.SessionID
+	}
+	s.broker.serveSSE(w, r, clientID(r), excluded)
 }
 
 func (s *server) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +137,28 @@ func (s *server) handleCallsCount(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *server) handleCallsSnapshot(w http.ResponseWriter, r *http.Request) {
+	if sess := s.sessionByID(w, r.PathValue("sid")); sess != nil {
+		s.broker.mu.RLock()
+		calls := make([]CallRecord, 0)
+		for _, call := range s.broker.calls {
+			if call.SessionID == sess.id {
+				calls = append(calls, *call)
+			}
+		}
+		reserved := make([]string, 0)
+		if s.clinic != nil && sess.id == s.clinic.SessionID && s.clinicAuthorized(r) {
+			for owner := range s.broker.reserved {
+				if strings.HasPrefix(owner, "ana-mello:") {
+					reserved = append(reserved, owner)
+				}
+			}
+		}
+		s.broker.mu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]any{"calls": calls, "history": s.broker.historyRows(sess.id, 50), "reservedOwners": reserved})
+	}
+}
+
 func (s *server) handleCallGet(w http.ResponseWriter, r *http.Request) {
 	if sess := s.sessionByID(w, r.PathValue("sid")); sess != nil {
 		s.doCallGet(sess, w, r)
@@ -137,7 +166,26 @@ func (s *server) handleCallGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSessionList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": s.sessions.infos()})
+	list := s.sessions.infos()
+	if s.clinic != nil && !s.clinicAuthorized(r) {
+		visible := make([]SessionInfo, 0, len(list))
+		for _, session := range list {
+			if session.ID != s.clinic.SessionID {
+				visible = append(visible, session)
+			}
+		}
+		list = visible
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
+}
+
+func (s *server) handleSessionAuth(w http.ResponseWriter, r *http.Request) {
+	if sess := s.sessionByID(w, r.PathValue("sid")); sess != nil {
+		sess.mu.Lock()
+		auth := sess.auth
+		sess.mu.Unlock()
+		writeJSON(w, http.StatusOK, auth)
+	}
 }
 
 func (s *server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +342,16 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "not paired"})
 		return
 	}
+	if sess.info().State == "updating" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "whatsapp version updating", "code": "wa_version_updating",
+		})
+		return
+	}
+	if !sess.client.IsConnected() || !sess.client.IsLoggedIn() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session not connected"})
+		return
+	}
 	var body struct {
 		Phone      string `json:"phone"`
 		Group      string `json:"group"`
@@ -334,6 +392,10 @@ func (s *server) doStartCall(sess *Session, w http.ResponseWriter, r *http.Reque
 		peerPhone = normalizePhone(peer.User)
 	}
 	if err != nil {
+		if errors.Is(err, whatsmeow.ErrNotConnected) || errors.Is(err, whatsmeow.ErrNotLoggedIn) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session not connected"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -518,7 +580,7 @@ func (s *server) doWebRTC(sess *Session, w http.ResponseWriter, r *http.Request)
 	sess.setBridge(callID, bridge)
 
 	ac.call.Play(ac.src)
-	ac.call.Receive(meowcaller.SinkFunc(func(pcm []float32) { _ = bridge.WritePCM(pcm) }))
+	// The permanent receive sink was installed by wireCall, before WebRTC.
 	// ac.videoSink já está plugado em Call.ReceiveVideo desde wireCall — só
 	// falta dar o bridge do browser a ele agora que existe (ver
 	// orientedVideoSink em bridge.go pra saber por quê não recriar o sink

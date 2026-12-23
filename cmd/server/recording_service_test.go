@@ -171,13 +171,13 @@ func TestRecordingRetryDelay(t *testing.T) {
 }
 
 func TestRecordingHTTPClassificationKeepsEventuallyConsistentFailures(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests, http.StatusBadGateway} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests, http.StatusBadGateway} {
 		var r retryableError
 		if !errors.As(classifyHTTPError("test", status), &r) {
 			t.Fatalf("HTTP %d should be retryable", status)
 		}
 	}
-	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestEntityTooLarge} {
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusRequestEntityTooLarge} {
 		var p permanentError
 		if !errors.As(classifyHTTPError("test", status), &p) {
 			t.Fatalf("HTTP %d should be permanent", status)

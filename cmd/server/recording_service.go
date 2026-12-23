@@ -30,6 +30,7 @@ type recordingConfig struct {
 	BaseURL string
 	Secret  string
 	Video   videoRecordingConfig
+	Clinic  *clinicConfig
 }
 
 type transcriptLine struct {
@@ -41,6 +42,7 @@ type transcriptLine struct {
 type recordingJob struct {
 	Version           int               `json:"version"`
 	CallID            string            `json:"callId"`
+	SessionID         string            `json:"sessionId,omitempty"`
 	MediaHistory      *CallMediaHistory `json:"mediaHistory,omitempty"`
 	ConnectedAt       time.Time         `json:"connectedAt"`
 	EndedAt           *time.Time        `json:"endedAt,omitempty"`
@@ -146,7 +148,7 @@ func newRecordingService(ctx context.Context, cfg recordingConfig, log *slog.Log
 	return s, nil
 }
 
-func (s *recordingService) start(callID string, connectedAt time.Time) {
+func (s *recordingService) start(callID string, connectedAt time.Time, sessionIDs ...string) {
 	if s == nil || callID == "" {
 		return
 	}
@@ -166,6 +168,9 @@ func (s *recordingService) start(callID string, connectedAt time.Time) {
 		CallID:      callID,
 		ConnectedAt: connectedAt.UTC(),
 		State:       "recording",
+	}
+	if len(sessionIDs) > 0 {
+		job.SessionID = sessionIDs[0]
 	}
 	if err := s.saveJob(rec.dir, job); err != nil {
 		_ = rec.close()
@@ -447,13 +452,16 @@ func (s *recordingService) notifyFailed(callID, message string) {
 	if err != nil {
 		return
 	}
-	u := s.endpoint("failed")
+	u, secret, err := s.jobEndpoint("failed", callID)
+	if err != nil {
+		return
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Signature", s.signature(body))
+	req.Header.Set("X-Signature", recordingSignature(body, secret))
 	resp, err := s.httpClient.Do(req)
 	if err == nil && resp != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -517,11 +525,10 @@ func classifyHTTPError(stage string, status int) error {
 	err := fmt.Errorf("%s returned HTTP %d", stage, status)
 	// The call row is populated asynchronously from WaCalls events. A recording
 	// can therefore reach Chatspot Calls a little before the corresponding row
-	// is visible. Treat dependency/configuration races as retryable instead of
-	// deleting the only copy of the recording. Authentication/validation errors
-	// remain permanent.
+	// is visible. Keep retrying dependency races and authentication failures
+	// so delivery can resume after the signing credential is restored.
 	switch status {
-	case http.StatusNotFound, http.StatusRequestTimeout, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
+	case http.StatusUnauthorized, http.StatusNotFound, http.StatusRequestTimeout, http.StatusConflict, http.StatusFailedDependency, http.StatusTooManyRequests:
 		return retryableError{err}
 	}
 	if status >= 500 {

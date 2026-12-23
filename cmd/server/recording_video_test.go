@@ -99,6 +99,33 @@ func pixelAt(t *testing.T, path string, seconds float64, x, y int) []byte {
 	p := (y*640 + x) * 3
 	return b[p : p+3]
 }
+func TestVideoPreservesReceivedFramesWithoutAudio(t *testing.T) {
+	s := videoTestService(t)
+	dir := filepath.Join(s.cfg.RootDir, "NOAUDIO")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	segments := capturedFixture(t, s, dir, "NOAUDIO", videoFixture(t, "blue", "320x240", 10), 1, 0, 0)
+	j := &videoJob{CallID: "NOAUDIO", DurationMS: 1000, Segments: segments}
+	out := filepath.Join(dir, "final.mp4")
+	if err := s.assembleVideo(dir, j, out); err != nil {
+		t.Fatal(err)
+	}
+	if !j.Partial || !strings.Contains(j.CaptureError, "no audio") {
+		t.Fatal("missing audio must be explicit")
+	}
+	pixel := pixelAt(t, out, 0.5, 480, 120)
+	if pixel[2] < 180 {
+		t.Fatal("received video was lost", pixel)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "customer.pcm")); !os.IsNotExist(err) {
+		t.Fatal("must not fabricate received PCM")
+	}
+	if err := s.validateComposedVideo(context.Background(), out, 1000); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestVideoServerMuxPreservesTimelineAspectAndAudio(t *testing.T) {
 	s := videoTestService(t)
 	dir := filepath.Join(s.cfg.RootDir, "VIDEOCALL")

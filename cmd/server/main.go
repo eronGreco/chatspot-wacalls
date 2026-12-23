@@ -36,6 +36,9 @@ func main() {
 		os.Exit(1)
 	}
 	defer srv.sessions.disconnectAll()
+	srv.sessions.versions.refresh(ctx)
+	log.Info("automatic WhatsApp Web version checks enabled", "version", srv.sessions.versions.current().String(), "interval", waVersionCheckInterval)
+	go srv.sessions.versions.watch(ctx)
 
 	if err := srv.sessions.Restore(ctx); err != nil {
 		log.Error("session restore failed", "err", err)
