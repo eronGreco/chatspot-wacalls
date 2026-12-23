@@ -112,3 +112,40 @@ func TestClinicRecordingRouteSurvivesRecoveryAndRetainsLegacyJobs(t *testing.T) 
 		t.Fatal("session routing was not persisted")
 	}
 }
+
+func TestConfiguredClinicIdentitySurvivesLoggedOutRestoreAndMissingLegacyRow(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	key := filepath.Join(t.TempDir(), "calls-key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("k", 48)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLINIC_SESSION_ID", id)
+	t.Setenv("CLINIC_CALLS_URL", "https://mensageria.anamelloestetica.com.br")
+	t.Setenv("CLINIC_CALLS_SECRET_FILE", key)
+	t.Setenv("RECORDING_ENABLED", "false")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s, err := newServer(ctx, filepath.Join(t.TempDir(), "sessions.db"), "", 8, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.sessions.store.db.Close()
+	if err = s.sessions.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clinic, ok := s.sessions.Get(id)
+	if !ok || clinic.info().State != "logged_out" {
+		t.Fatal("the disconnected clinic identity was lost")
+	}
+	rows, err := s.sessions.store.list(ctx)
+	if err != nil || len(rows) != 1 || rows[0].ID != id {
+		t.Fatal("the clinic identity was not persisted")
+	}
+	s.sessions.unregister(id)
+	if err = s.sessions.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok = s.sessions.Get(id); !ok {
+		t.Fatal("the logged-out clinic was deleted during the next restore")
+	}
+}

@@ -21,6 +21,7 @@ type SessionManager struct {
 	log        *slog.Logger
 	maxCalls   int
 	recordings *recordingService
+	clinic     *clinicConfig
 	versions   *whatsappVersions
 
 	mu       sync.RWMutex
@@ -90,23 +91,43 @@ func (m *SessionManager) snapshotEvents() []any {
 }
 
 func (m *SessionManager) Restore(ctx context.Context) error {
+	clinicID := ""
+	if m.clinic != nil {
+		clinicID = m.clinic.SessionID
+		// Keep the configured clinic identity even when an older restore removed its logged-out row.
+		if _, err := m.store.db.ExecContext(ctx, "INSERT INTO sessions(id,name,jid) VALUES(?, ?, NULL) ON CONFLICT(id) DO NOTHING", clinicID, "Clínica Ana Mello"); err != nil {
+			return err
+		}
+	}
 	rows, err := m.store.list(ctx)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
 		if row.JID == "" {
+			if row.ID == clinicID {
+				m.restoreClinicOffline(row)
+				continue
+			}
 			_ = m.store.delete(ctx, row.ID)
 			continue
 		}
 		jid, err := types.ParseJID(row.JID)
 		if err != nil {
+			if row.ID == clinicID {
+				m.restoreClinicOffline(row)
+				continue
+			}
 			m.log.Warn("dropping session with unparseable jid", "session", row.ID, "jid", row.JID)
 			_ = m.store.delete(ctx, row.ID)
 			continue
 		}
 		device, err := m.container.GetDevice(ctx, jid)
 		if err != nil || device == nil {
+			if row.ID == clinicID {
+				m.restoreClinicOffline(row)
+				continue
+			}
 			m.log.Warn("dropping session with no stored device", "session", row.ID, "jid", row.JID, "err", err)
 			_ = m.store.delete(ctx, row.ID)
 			continue
@@ -121,6 +142,13 @@ func (m *SessionManager) Restore(ctx context.Context) error {
 	m.broker.emitSessionList(m.infos())
 	m.log.Info("sessions restored", "count", len(m.infos()))
 	return nil
+}
+
+func (m *SessionManager) restoreClinicOffline(row sessionRow) {
+	s := newSession(m, row.ID, row.Name, whatsmeow.NewClient(m.container.NewDevice(), m.waLogger))
+	s.auth = AuthSnapshot{State: "logged_out", Paired: false}
+	m.register(s)
+	m.log.Info("clinic session retained for administrator reconnection", "session", row.ID)
 }
 
 func (m *SessionManager) Create(name string) (string, error) {

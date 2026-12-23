@@ -291,7 +291,7 @@ func (s *Session) startPairing(ctx context.Context) error {
 			switch evt.Event {
 			case "code":
 				s.log.Info("scan the QR code to pair this session")
-				clinic := s.mgr.recordings != nil && s.mgr.recordings.cfg.Clinic != nil && s.mgr.recordings.cfg.Clinic.SessionID == s.id
+				clinic := s.mgr.clinic != nil && s.mgr.clinic.SessionID == s.id
 				if !clinic {
 					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
 				}

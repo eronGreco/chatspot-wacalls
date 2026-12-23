@@ -61,6 +61,7 @@ func newServer(ctx context.Context, dbPath, staticDir string, maxCalls int, log 
 
 	broker := NewBroker()
 	mgr := newSessionManager(ctx, container, broker, store, waLogger, log, maxCalls, recordings)
+	mgr.clinic = clinic
 	broker.SnapshotFn = mgr.snapshotEvents
 
 	return &server{
